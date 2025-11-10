@@ -1,0 +1,52 @@
+# --- Line ending normalization ---
+* text=auto eol=lf
+
+# --- Python source ---
+*.py text diff=python
+*.pyw text diff=python
+*.pyi text diff=python
+
+# --- Documentation / text formats ---
+*.md  text diff=markdown
+*.rst text
+*.toml text
+*.yml  text
+*.yaml text
+*.json text
+*.ini text
+*.cfg text
+*.txt text
+*.csv text
+*.cff text
+LICENSE text
+CITATION.cff text
+
+# --- Scripts and configs ---
+*.sh  text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# --- Binary files ---
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
+*.zip  binary
+*.tar  binary
+*.gz   binary
+*.whl  binary
+*.pkl  binary
+*.exe  binary
+*.dll  binary
+
+# --- Ignore generated build artifacts in diff stats ---
+dist/* linguist-vendored
+build/* linguist-vendored
+.eggs/* linguist-vendored
+*.egg-info/* linguist-vendored
+
+# --- Improve diffs for lock files (if you add them later) ---
+poetry.lock text linguist-vendored
+requirements*.txt text
