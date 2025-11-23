@@ -1,5 +1,6 @@
 import os
-import re
+from enum import Enum
+from typing import Tuple, List, Union
 
 # I created this to optimize file path flattening while providing an absolute collision proof guarnatee (not just statistical).
 # My postfix trick keeps stems readable and only grows with the exact ambiguity you need to resolve (underscore runs + depth).
@@ -14,17 +15,32 @@ import re
 # Here are some possibilities for optimization to approach closer to SHA256 results: 
 #       batch mode, precompute segments (for similar paths), table lookups
 
+
+class FlatPathMode(str, Enum):
+    """
+    Determines where the postfix is placed in the flattened filename.
+    """
+    SUFFIX = "suffix"   # Standard: filename.ext_postfix (V1.0 behavior)
+    PREEXT = "preext"   # RFC V1.1: filename_postfix.ext (Preserves extension)
+
 class TdsFlatNameCodecV1:
     """
-    Collision-proof encoder using underscore-run postfix + depth separators.
+    Implements **tds-flatpath Specification V1.1**.
+    
+    This codec handles the 'V1' family of encodings, providing collision-proof
+    flattening using underscore-run postfixes + depth separators.
+    
+    Supports two modes (defined in Spec V1.1):
+      1. SUFFIX (Default): Corresponds to V1.0 behavior. Postfix appended after extension.
+      2. PREEXT (Opt-in):  New in V1.1. Postfix inserted before extension to preserve file type.
     """
-
+    
     VALID_POSTFIX_CHARS = set("n-0123456789ABCDEF")
-    BENEFITS = "BENEFITS:\nOS-agnostic array input, deterministic, reversible, human readable, short `collision buckets` compared to a hash"
 
     # ---------- FLATTEN ---------- #
+
     @staticmethod
-    def _postfix_from_segments(segments):
+    def _postfix_from_segments(segments: Tuple[str, ...]) -> str:
         """
         Construct the collision-proof postfix string from a sequence of path segments.
 
@@ -38,160 +54,229 @@ class TdsFlatNameCodecV1:
         """
         parts = []
         for idx, seg in enumerate(segments):
-            i = 0
-            while i < len(seg):
-                if seg[i] == "_":
-                    j = i
-                    while j < len(seg) and seg[j] == "_":
-                        j += 1
-                    parts.append("n" + format(j - i, "X"))
-                    i = j
-                else:
-                    i += 1
+            # Optimization: Use iterator loop instead of while loop with manual indexing
+            run = 0
+            for char in seg:
+                if char == "_":
+                    run += 1
+                elif run:
+                    parts.append("n" + format(run, "X"))
+                    run = 0
+            
+            # Check for trailing run in segment
+            if run:
+                parts.append("n" + format(run, "X"))
+
             if idx < len(segments) - 1:
                 parts.append("-")
         return "".join(parts) if parts else "-"
 
     @classmethod
-    def flat_name(cls, path_array: list[str], validate: bool = True) -> str:
+    def flat_name(cls, 
+                  path_array: Tuple[str, ...], 
+                  mode: Union[FlatPathMode, str] = FlatPathMode.SUFFIX, 
+                  validate: bool = True) -> str:
+        """
+        Encodes a Path Tuple into a flattened string according to Spec V1.1.
+        
+        Args:
+            path_array: Tuple of strings representing the path (e.g., ('src', 'main.py')).
+                        Must be a tuple to ensure immutability.
+            mode:       'suffix' (default) or 'preext'.
+                        - Suffix: <base><ext>_<postfix>
+                        - PreExt: <base>_<postfix><ext>
+            validate:   If True, checks for invalid types (lists) or OS separators.
+            
+        Returns:
+            The flattened filename string.
+            
+        Raises:
+            TypeError: If input is not a tuple.
+            ValueError: If segments contain OS separators or if PREEXT mode is used
+                        with an extension containing underscores.
+        """
         if validate:
-            if (not path_array) or any((not isinstance(s, str)) or (s == "") or (os.sep in s) for s in path_array):
+            if not isinstance(path_array, tuple):
+                raise TypeError(f"Expected tuple[str, ...], got {type(path_array)}")
+            if not path_array or any((not isinstance(s, str)) or (s == "") or (os.sep in s) for s in path_array):
                 raise ValueError("Invalid path_array: non-empty strings only, no OS separators.")
+
+        # Optimization: Avoid Enum constructor overhead if already an Enum (common case)
+        if not isinstance(mode, FlatPathMode):
+            mode = FlatPathMode(mode)
 
         last = path_array[-1]
         name, ext = os.path.splitext(last)
         if not name and ext:
+            # Handle dotfiles like '.gitignore' or '.env' as pure names with no extension 
+            # to avoid weird placement of postfix.
             name, ext = last, ""
 
-        # Note if the file system (none that I know of) enforces the idea of extensions but doesn't allow an underscore
-        # after the extension then you could do: f"{name}_{postfix}{ext}"
+        # RFC Check: If PREEXT mode, extension cannot contain underscore.
+        # This ambiguity would prevent us from knowing where the postfix ends and extension begins.
+        if mode == FlatPathMode.PREEXT and "_" in ext:
+            raise ValueError(f"Cannot use PREEXT mode: Extension '{ext}' contains underscores.")
+
+        # 1. Calculate Postfix
+        # We always calculate postfix based on the segments.
+        # If single file + no underscores, postfix is '-' (which implies omission).
         if len(path_array) == 1:
-            postfix = cls._postfix_from_segments([name])
-            if postfix == "-":  # meaning no underscore sequences found
+            postfix = cls._postfix_from_segments((name,))
+            if postfix == "-": 
+                # Special Case: Single segment, no underscores -> No change needed
                 return f"{name}{ext}"
-            return f"{name}{ext}_{postfix}"
+        else:
+            # Standard case
+            dir_segs = path_array[:-1]
+            # The 'stem' for postfix calculation includes the name part of the last file
+            postfix = cls._postfix_from_segments(dir_segs + (name,))
 
-        dir_segs = path_array[:-1]
-        flattened_stem = "_".join(dir_segs + [name])
-        postfix = cls._postfix_from_segments(dir_segs + [name])
-        return f"{flattened_stem}{ext}_{postfix}"
+        # 2. Construct String based on Mode
+        # Flatten the stem (directories + filename_base)
+        if len(path_array) > 1:
+            flattened_base = "_".join(path_array[:-1] + (name,))
+        else:
+            flattened_base = name
 
+        if mode == FlatPathMode.PREEXT:
+            return f"{flattened_base}_{postfix}{ext}"
+        else:
+            return f"{flattened_base}{ext}_{postfix}"
 
-    # ---------------------------- BEGIN UNFLATTEN ---------------------------- #
-    # EVERYTHING BELOW HERE CAN BE SAFELY REMOVED IF YOU DON'T NEED TO UNFLATTEN
-
-    @classmethod
-    # use this method if for some strange reason you have file 'extensions' that don't allow underscores after them
-    # you would ned to chage `flat_name` appropriately. I am only providing this just for educational purposes
-    def split_base_postfix_ext(cls, filename: str):
-        i = filename.rfind("_")
-        base, tail = (filename[:i], filename[i+1:]) if i != -1 else (filename, "")
-        j = 0
-        valid = TdsFlatNameCodecV1.VALID_POSTFIX_CHARS
-        while j < len(tail) and tail[j] in valid:
-            j += 1
-        return base, tail[:j], tail[j:]  # base, postfix, ext
-    
-    @classmethod
-    # TODO: see if this can be more concise. add some validation
-    def split_base_ext_postfix(cls, filename: str):
-        # Locate the underscore that begins the postfix
-        u = filename.rfind("_")
-        if u == -1:
-            # No postfix at all. Split extension normally
-            dot = filename.rfind(".")
-            if dot == -1:
-                return filename, "", ""
-            return filename[:dot], filename[dot:], ""
-
-        # Everything after that underscore is postfix
-        postfix = filename[u+1:]   # DROP the underscore
-
-        # Everything before that underscore is (<base><ext>)
-        prefix = filename[:u]
-
-        # Now split extension inside prefix
-        dot = prefix.rfind(".")
-        if dot == -1:
-            # No extension
-            return prefix, "", postfix
-
-        base = prefix[:dot]
-        ext = prefix[dot:]          # includes leading '.'
-        return base, ext, postfix
-
-
+    # ---------- UNFLATTEN ---------- #
 
     @classmethod
-    def postfix_to_counts(cls,postfix: str):
+    def _split_components(cls, filename: str, mode: FlatPathMode) -> Tuple[str, str, str]:
         """
-        Convert postfix into array of integers:
-        - 'n<HEX>' becomes that integer
-        - '-' becomes 0 (directory separator)
+        Helper to split a filename into (base, ext, postfix) depending on the mode.
+        
+        - SUFFIX Mode: Scans from the end for the last underscore.
+        - PREEXT Mode: Splits extension first, then scans the stem for the last underscore.
+        """
+
+        if mode == FlatPathMode.SUFFIX:
+            # Format: base.ext_postfix
+            # 1. Find last underscore
+            u = filename.rfind("_")
+            if u == -1:
+                # No postfix implied (single file, no underscores)
+                # Just split ext normally
+                root, ext = os.path.splitext(filename)
+                return root, ext, "" # empty postfix means '-' was elided
+
+            postfix = filename[u+1:]
+            remainder = filename[:u]
+            
+            # 2. Split ext from remainder
+            root, ext = os.path.splitext(remainder)
+            return root, ext, postfix
+
+        elif mode == FlatPathMode.PREEXT:
+            # Format: base_postfix.ext
+            # 1. Split extension first
+            root_with_postfix, ext = os.path.splitext(filename)
+            
+            # 2. Find last underscore in the root part
+            u = root_with_postfix.rfind("_")
+            if u == -1:
+                # No postfix implied
+                return root_with_postfix, ext, ""
+                
+            postfix = root_with_postfix[u+1:]
+            base = root_with_postfix[:u]
+            return base, ext, postfix
+            
+        raise ValueError(f"Unknown mode: {mode}")
+
+    @classmethod
+    def postfix_to_counts(cls, postfix: str) -> List[int]:
+        """
+        Convert a postfix string into an array of integers tokens.
+        
+        - 'n<HEX>' becomes that integer (underscore run length).
+        - '-' becomes 0 (directory separator).
+        
         Example: 'n1-n1-n2' -> [1, 1, 0, 2]
         """
+        # If postfix is empty string (from helper), it treats it as "-", meaning no runs.
+        if not postfix:
+            return []
+            
+        # Manual parse to avoid regex dependency if desired, but regex is fine
+        import re
         parts = re.split(r'(n|-)', postfix)
         counts = []
         it = iter(parts)
 
         for p in it:
-            if not p:
-                continue
+            if not p: continue
             if p == '-':
                 counts.append(0)
             elif p == 'n':
                 hexpart = next(it)
                 counts.append(int(hexpart, 16))
             else:
-                # standalone hex run (only occurs when no leading 'n' needed)
                 counts.append(int(p, 16))
-
         return counts
 
     @classmethod
-    def unflatten_to_path(cls, flattened_filename):
+    def unflatten_to_path(cls, flattened_filename: str, mode: Union[FlatPathMode, str] = FlatPathMode.SUFFIX) -> Tuple[str, ...]:
         """
-        Reverse of flat_name: returns list of original path segments.
+        Decodes a flattened filename back into its original Path Tuple.
+        
+        Args:
+            flattened_filename: The string to decode.
+            mode: The mode used during encoding ('suffix' or 'preext').
+            
+        Returns:
+            A tuple of strings representing the original path structure.
         """
-        # you would use this approach if you had {base}_{postfix}{ext} structure and 
-        # base, postfix, ext = cls.split_base_postfix_ext(flattened_filename)
-        base, ext, postfix = cls.split_base_ext_postfix(flattened_filename)
+        # Same optimization for unflatten (though less critical for benchmark)
+        if not isinstance(mode, FlatPathMode):
+            mode = FlatPathMode(mode)
+            
+        base, ext, postfix = cls._split_components(flattened_filename, mode)
+        
+        # If no postfix was found, we assume it was the single-segment-no-underscore case
+        if not postfix:
+            return (base + ext,)
+
         counts = cls.postfix_to_counts(postfix)
 
         i = 0          # cursor into base
         cur = []       # chars for current segment
-        path = []      # completed segments (last one will get ext)
+        path = []      # completed segments
 
         for c in counts:
             if c == 0:
-                # Directory boundary: take letters up to the next '_' (if any),
-                # then skip exactly that one '_' which was used as the separator.
+                # Directory boundary
                 j = base.find("_", i)
                 if j == -1:
-                    # Sentinel '-' case: no underscores left at all → boundary at end
+                    # Sentinel '-' case: boundary at end
                     path.append("".join(cur))
                     cur = []
                     i = len(base)
                 else:
                     cur.append(base[i:j])
-                    i = j + 1  # skip the separator underscore
+                    i = j + 1
                     path.append("".join(cur))
                     cur = []
             else:
-                # We need to consume exactly c underscores INTO the current segment.
-                # If we're not at an underscore yet, slurp letters until we reach one.
+                # Consume c underscores
                 while i < len(base) and base[i] != "_":
                     cur.append(base[i])
                     i += 1
 
-                # Now take exactly c underscores.
                 if base[i:i+c] != "_" * c:
                     raise ValueError("Malformed flattened string vs postfix: underscore run mismatch.")
                 cur.append(base[i:i+c])
                 i += c
 
-        # Whatever remains in the base belongs to the final segment's stem
+        # Tail
         cur.append(base[i:])
-        path.append("".join(cur) + ext)
-        return path
-    # ----------------------------- END UNFLATTEN ----------------------------- #
+        
+        # Reattach extension to the final segment
+        final_segment = "".join(cur) + ext
+        path.append(final_segment)
+        
+        return tuple(path)

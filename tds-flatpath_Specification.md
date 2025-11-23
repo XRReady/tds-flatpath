@@ -1,6 +1,6 @@
-# tds-flatpath Specification (V1)
+# tds-flatpath Specification (V1.1)
 
-**Version:** 0.1.0
+**Version:** 1.1.0
 **Status:** Stable
 **License:** MIT (see License & Citation section)
 **Author:** Dale Spencer / Texas Data Safe (tds)
@@ -21,245 +21,231 @@ The protocol provides:
 * **Collision-proof** mapping (not statistical like hashes)
 * Names that remain **human-recognizable**
 * Growth proportional only to **actual ambiguity**, not worst-case length
+* **(New in V1.1)** Optional support for preserving file extensions at the end of the filename.
 
 ## 2. Terminology
 
-| Term               | Meaning                                                                                                                                                                    |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Path Array**     | An ordered list of **segments** representing a path in a platform-neutral form. Example: `["src", "module", "file.py"]`. This is the **recommended canonical input form**. |
-| **Segment**        | A single name component contained in the Path Array. A segment is a literal string and **MUST NOT** contain OS-specific path separator characters (e.g., `/`, `\`).        |
-| **Flattened Name** | The encoded single filename string produced by this protocol. It must be reversible back to the original Path Array.                                                       |
-| **Base**           | The string portion before postfix and before extension, composed by joining segment stems using `_`.                                                                       |
-| **Extension**      | A trailing suffix of the form `.something`, belonging only to the final segment. The extension is preserved exactly.                                                       |
-| **Postfix**        | A structured code placed after a trailing `_`, encoding: (a) underscore run counts inside segments, and (b) directory boundaries.                                          |
+| Term | Meaning |
+| :--- | :--- |
+| **Path Tuple** | An ordered, immutable sequence of **segments** representing a path in a platform-neutral form. Example: `("src", "module", "file.py")`. |
+| **Segment** | A single name component contained in the Path Tuple. A segment is a literal string and **MUST NOT** contain OS-specific path separator characters (e.g., `/`, `\`). |
+| **Flattened Name** | The encoded single filename string produced by this protocol. It must be reversible back to the original Path Tuple. |
+| **Base** | The string portion composed by joining segment stems using `_`. |
+| **Extension** | A trailing suffix of the form `.something`, belonging only to the final segment. |
+| **Postfix** | A structured code encoding: (a) underscore run counts inside segments, and (b) directory boundaries. |
+| **Mode** | The layout strategy used for the final string: **Suffix** (Default) or **Pre-Extension**. |
 
-This specification is **agnostic** to filesystem semantics. It describes only how names map to/from a Path Array.
+This specification is **agnostic** to filesystem semantics. It describes only how names map to/from a Path Tuple.
 
-## 3. Input / Output Model
+## 3. Input Model & Reference Data Structure
 
-### Input Format
-
-```
-Path Array = [Segment1, Segment2, ..., SegmentN]
-Where:
-- N ≥ 1
-- Each Segment is a non-empty string
-- Segments MUST NOT contain any platform path separators
-```
-
-The Path Array is **OS-neutral**, meaning that conversions **to/from** OS-native paths are implementation-specific and **not defined here**.
-
-### Output Format
-
-A single **Flattened Name** string:
+### 3.1. The Logical Path Tuple
+The input to the encoder is a **Path Tuple**: an ordered sequence of segments representing a hierarchical path.
 
 ```
-<base><extension>_<postfix>
-```
 
-One exception applies when there is only one segment and no underscores (see Section 6).
+Path Tuple = (Segment1, Segment2, ..., SegmentN)
 
-## 4. Base Construction
+````
 
-Given Path Array:
+### 3.2. Reference Implementation (Immutable Keys)
+Implementations are **strongly recommended** to represent the Path Tuple using an **immutable sequence type** (such as a Python `tuple`).
 
-```
-[ S1, S2, ..., S(N-1), S_last ]
-```
+**Why Immutability?**
+Systems using `tds-flatpath` typically treat the Path Tuple as a **primary key** or an index in a state database (e.g., a Mirror Map). In many languages, mutable structures (like Lists) cannot be hashed or used as dictionary keys. Using an immutable type ensures the path is hashable and safe for state tracking.
 
-Extract from `S_last`:
+**Python Reference Example:**
 
-```
-name, extension = split S_last at final '.' (if present)
-```
+```python
+# ✅ Recommended: Tuple (Immutable, Hashable)
+# Can be used as a dictionary key: { ("src", "main.py"): "metadata" }
+path = ("src", "module", "main.py")
 
-If `N = 1`:
+# ❌ Discouraged: List (Mutable, Unhashable)
+path = ["src", "module", "main.py"]
+````
 
-```
-base = name + extension
-```
+## 4\. Base Construction
 
-If `N > 1`:
+The **Base** is the foundation of the flattened filename. It is constructed by joining the "directory" segments with the "filename" stem.
 
-```
-base = join(S1, S2, ..., S(N-1), name) using a single '_' character
-```
+### Algorithm
 
-Examples:
+Given a Path Tuple of $N$ segments: $(S_1, S_2, ..., S_N)$
 
-| Path Array                  | Base             |
-| --------------------------- | ---------------- |
-| `["README.md"]`             | `README.md`      |
-| `["src","README.md"]`       | `src_README`     |
-| `["src","module","a_b.py"]` | `src_module_a_b` |
+1.  **Split the Final Segment:**
+    Separate the last segment $S_N$ into a `name` (stem) and an `extension`. The extension is defined strictly as the substring starting from the **last dot** `.` in the segment.
 
-Note: the extension is reattached **after decoding**, not stored inside the base.
+      * Example: `"data.json"` $\rightarrow$ `name="data"`, `ext=".json"`
+      * Example: `"archive.tar.gz"` $\rightarrow$ `name="archive.tar"`, `ext=".gz"`
 
-## 5. Postfix Construction
+2.  **Construct the Base:**
+    Join all directory segments ($S_1$ through $S_{N-1}$) and the final `name` using a single underscore `_` separator.
+
+    $$Base = S_1 + "\_" + S_2 + ... + "\_" + S_{N-1} + "\_" + name$$
+
+    *Note: The extension is NOT included in the base; it is appended later depending on the chosen Mode.*
+
+### Examples
+
+| Input Path Tuple (Python Syntax) | Component Logic | Resulting Base |
+| :--- | :--- | :--- |
+| `("README.md",)` | Name: `README` | `README` |
+| `("src", "utils.py")` | Join: `src` + `_` + `utils` | `src_utils` |
+| `("app", "v1", "main.py")` | Join: `app` + `_` + `v1` + `_` + `main` | `app_v1_main` |
+| `("tests", "unit", "test_db.py")` | Join: `tests` + `_` + `unit` + `_` + `test_db` | `tests_unit_test_db` |
+
+### 4.1. Implementation Note: Pluggable Extensions
+
+While the specification defines extensions using the **last-dot rule** for strict interoperability, implementations **MAY** provide a pluggable strategy for defining extensions (e.g., a configuration list including `.tar.gz`, `.d.ts`, or `.user.js` etc).
+
+  * **Constraint:** If a custom extension strategy is used, the Encoder and Decoder MUST share the same configuration.
+  * **Capability Query (Feature Enumeration):** Implementations offering this capability **MUST** provide a mechanism to query whether a specific extension string is currently treated as atomic.
+      * *Recommended Pattern:* `is_atomic_extension(extension_string: str) -> bool`
+      * *Usage:* A consumer should be able to call `codec.is_atomic_extension(".tar.gz")` and receive `true` or `false`, ensuring the environment is configured correctly before processing data.
+
+## 5\. Postfix Construction
 
 The postfix encodes:
 
-* **Directory boundaries** (using `-`)
-* **Underscore run lengths** inside each original segment (using `n<HEX>`)
+  * **Directory boundaries** (using `-`)
+  * **Underscore run lengths** inside each original segment (using `n<HEX>`)
 
 ### Rules
 
 For each segment in order (including the final `name` portion of the last segment):
 
-1. Scan characters left-to-right.
-2. For every maximal run of underscores `"_" * k` (where k ≥ 1):
+1.  Scan characters left-to-right.
 
-   ```
-   append "n" + HEX(k)
-   ```
+2.  For every maximal run of underscores `"_" * k` (where k ≥ 1):
 
-   where `HEX(k)` is uppercase hexadecimal. If a segment has no underscore runs, nothing is appended for runs in that segment.
-3. After each segment **except the last**, append a single `-` to mark the directory boundary.
+    ```
+    append "n" + HEX(k)
+    ```
+
+    where `HEX(k)` is uppercase hexadecimal. If a segment has no underscore runs, nothing is appended for runs in that segment.
+
+3.  After each segment **except the last**, append a single `-` to mark the directory boundary.
 
 If the resulting postfix is empty (e.g., single segment with no runs), it defaults to omitted (see Section 6 for final output rules).
 
 ### Example Walkthrough
 
-Path Array: `["src", "a_b", "c___d.txt"]`
+Path Tuple: `("src", "a_b", "c___d.txt")`
 
-- Extract `name` from last segment: "c___d" (extension ".txt" handled separately).
-- Segments for postfix: `["src", "a_b", "c___d"]`.
-
-Now process each:
-
-1. Segment "src":
-   - No underscore runs => no "n<HEX>".
-   - Not the last segment => append "-".
-   - Current postfix: "-"
-
-2. Segment "a_b":
-   - One run of 1 underscore (after "a", before "b") => append "n1".
-   - Not the last segment => append "-".
-   - Current postfix: "-n1-"
-
-3. Segment "c___d":
-   - One run of 3 underscores (after "c", before "d") => append "n3".
-   - Last segment => no "-".
-   - Final postfix: "-n1-n3"
+  - Extract `name` from last segment: "c\_\_\_d" (extension ".txt" handled separately).
+  - Segments for postfix: `("src", "a_b", "c___d")`.
 
 | Segment   | Underscore Runs | Appended for Runs | Boundary Marker | Cumulative Postfix |
 |-----------|-----------------|-------------------|-----------------|--------------------|
 | "src"    | None           | (nothing)        | "-"            | "-"               |
-| "a_b"    | 1 (length 1)   | "n1"             | "-"            | "-n1-"            |
-| "c___d"  | 1 (length 3)   | "n3"             | (none)         | "-n1-n3"          |
+| "a\_b"    | 1 (length 1)   | "n1"             | "-"            | "-n1-"            |
+| "c\_\_\_d"  | 1 (length 3)   | "n3"             | (none)         | "-n1-n3"          |
 
-This postfix, combined with the base "src_a_b_c___d", ensures unambiguous decoding back to the original segments.
+## 6\. Final Flattened Format (Modes)
 
-### Important Notes
-- Segments with no underscore runs still contribute a "-" if they are not the last (to encode the directory structure).
-- Multiple runs in one segment append multiple "n<HEX>" (e.g., "a__b___c" => "n2n3").
-- HEX is uppercase and minimal (e.g., length 1 => "n1", length 15 => "nF", length 16 => "n10").
+The specification defines two modes for constructing the final string.
 
+### Mode A: Suffix (Default)
 
-### **Important Reminder (Special Case)**
+This mode unconditionally preserves reversibility by appending the postfix *after* the extension. It corresponds to V1.0 behavior.
 
-The rules above describe *how* postfixes are constructed.
-However, the flattened filename **does not always include the postfix**.
-
-Specifically:
-
-* If the Path Array contains **only one segment**, and
-* that segment contains **no underscore runs**,
-
-then the postfix is **omitted entirely**, and **no trailing `_` is added**.
-Example:
-
-```
-["file.txt"] => "file.txt"
-```
-
-This exception does **not change how postfixes themselves are defined**. It only affects whether the postfix is *applied in the final output*.
-
-(See Section 6 below for full final-output rules.)
-
-## 6. Final Flattened Format
-
-If `N = 1` (only one segment in path array):
-
-| Condition           | Flattened Name                         |
-| ------------------- | -------------------------------------- |
-| No underscore runs  | `<name><extension>` (no postfix added) |
-| Underscores present | `<name><extension>_<postfix>`          |
-
-If `N > 1`:
+**Layout:**
 
 ```
 <base><extension>_<postfix>
 ```
 
-### Examples
+*Exception:* If `N = 1` and postfix is empty (no underscores in the segment), the `_<postfix>` is omitted entirely.
 
-| Path Array                     | Flattened Name            |
-| ------------------------------ | ------------------------- |
-| `["file.txt"]`                 | `file.txt`                |
-| `["file_name.txt"]`            | `file_name.txt_n1`        |
-| `["src","README.md"]`          | `src_README.md_-`         |
-| `["src","module","mhello.py"]` | `src_module_mhello.py_--` |
-| `["src","a_b","c_d.txt"]`      | `src_a_b_c_d.txt_-n1-n1`  |
+**Examples:**
+| Path Tuple | Flattened Name (Suffix Mode) |
+| :--- | :--- |
+| `("file.txt",)` | `file.txt` |
+| `("src", "main.py")` | `src_main.py_-` |
+| `("src", "module", "main.py")` | `src_module_main.py_--` |
+| `("model.v1_pb",)` | `model.v1_pb_n1` |
+| `("data", "archive.tar.gz")` | `data_archive.tar.gz_-` |
 
-## 7. Decoding (Unflattening)
+### Mode B: Pre-Extension (Opt-In)
 
-To reverse:
+This mode preserves the file extension at the end of the filename to support downstream tools (icons, editors).
 
-1. Split flattened name into:
-   `base`, `extension`, and `postfix` (the last underscore separates postfix).
-2. Convert postfix into a sequence of:
+**Constraint:** This mode MUST NOT be used if the `extension` contains an underscore `_`. If an underscore is present in the extension, the encoder MUST reject the input or fall back to Suffix Mode.
 
-   * `n<HEX>` => underscore run count,
-   * `-` => segment boundary marker.
-3. Reconstruct the sequence of original segments by consuming characters in `base`, inserting boundaries and underscore runs accordingly.
-4. Append the `extension` to the final segment.
-5. Return the reconstructed Path Array.
+**Capability Query (Feature Enumeration):** Implementations **MUST** allow users to verify support for this mode prior to usage.
 
-This process is **deterministic** and always yields the original path.
+  * *Recommended Pattern:* `supports_mode(mode_name: str) -> bool`
+  * *Usage:* `if codec.supports_mode("preext"): ...`
 
-## 8. Guarantees
+**Layout:**
 
-| Property        | Guarantee                                                                |
-| --------------- | ------------------------------------------------------------------------ |
-| Collision-proof | Yes, mapping is injective.                                               |
-| Reversible      | Yes, decoding is lossless and deterministic.                             |
-| Human-readable  | Consistently preserves recognizable stems.                               |
-| Efficient       | Size grows only when ambiguity exists (not proportional to full length). |
-| OS-neutral      | Encoding works independently of path separator conventions.              |
+```
+<base>_<postfix><extension>
+```
 
+*Exception:* If `N = 1` and postfix is empty, the `_<postfix>` is omitted entirely.
 
-## 9. Reference Implementation and Test Suite
+**Examples:**
+| Path Tuple | Flattened Name (Pre-Extension Mode) |
+| :--- | :--- |
+| `("src", "main.py")` | `src_main_-.py` |
+| `("src", "module", "main.py")` | `src_module_main_--.py` |
+| `("data", "archive.tar.gz")` | `data_archive.tar_-.gz` |
 
-A complete and authoritative implementation of this specification (Format Version V1) is available:
+## 7\. Decoding (Unflattening)
 
-**Reference Encoder/Decoder (official implementation)**
-[https://github.com/XRReady/tds-flatpath/blob/main/src/tds_flatpath/codec.py](https://github.com/XRReady/tds-flatpath/blob/main/src/tds_flatpath/codec.py)
+To reverse, the decoder must know the **Mode** used or adhere to a strict convention.
 
-**Reference Test Suite (expected behaviors and edge cases)**
-[https://github.com/XRReady/tds-flatpath/blob/main/tests/test_codec.py](https://github.com/XRReady/tds-flatpath/blob/main/tests/test_codec.py)
+### Decoding Suffix Mode
 
-These are considered the **canonical behavioral references** for conforming implementations in any language.
-When implementing in another language, tests should be replicated using the same input–output pairs demonstrated there.
+1.  Locate the **last** underscore in the filename.
+2.  Text after the underscore is the `postfix`.
+3.  Text before is the `<base><extension>`.
+4.  Decode postfix to reconstruct segment boundaries and underscore runs.
 
-## 10. Versioning
+### Decoding Pre-Extension Mode
 
-This document defines **Format Version V1**.
-Any future change that alters encoding layout MUST increment the format version.
+1.  Split the `extension` (everything from the last `.` onwards).
+2.  In the remaining stem, locate the **last** underscore.
+3.  Text after that underscore is the `postfix`.
+4.  Text before is the `<base>`.
+5.  Decode postfix and reattach extension to the final segment.
 
-## 11. License & Citation
+## 8\. Guarantees
+
+| Property | Guarantee |
+| :--- | :--- |
+| Collision-proof | Yes, mapping is injective. |
+| Reversible | Yes, decoding is lossless and deterministic. |
+| Human-readable | Consistently preserves recognizable stems. |
+| **Extension Preservation** | **New in V1.1**: Available via Pre-Extension Mode (conditional on extension content). |
+
+## 9\. Reference Implementation
+
+A complete and authoritative implementation of this specification (Format Version V1.1) is available:
+
+**Reference Encoder/Decoder**
+[https://github.com/XRReady/tds-flatpath/blob/main/src/tds\_flatpath/codec.py](https://github.com/XRReady/tds-flatpath/blob/main/src/tds_flatpath/codec.py)
+
+## 10\. Versioning
+
+This document defines **Format Version V1.1**.
+V1.1 is a superset of V1.0. The Suffix Mode is identical to V1.0.
+
+## 11\. License & Citation
 
 This protocol and implementation are provided under the **MIT License**.
 
 If used in academic, industrial, or open-source settings, please cite:
 
 ```
-Spencer, D. (2025). tds-flatpath (Version 0.1.0). Texas Data Safe.
+Spencer, D. (2025). tds-flatpath (Version 1.1.0). Texas Data Safe.
 ```
 
 Retaining attribution is requested when redistributing or adapting this specification.
 
 ---
 
-## End of Specification (V1)
+## End of Specification (V1.1)
 

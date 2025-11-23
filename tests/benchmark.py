@@ -5,20 +5,19 @@ import time
 import random
 import string
 import hashlib
-from typing import List
-import re
+from typing import List, Tuple
 
-# Assuming tds-flatpath is installed or in path; adjust if needed
+# Assumes tds-flatpath 1.1.0 is installed 
 from tds_flatpath import TdsFlatNameCodecV1
 
-# Flatten functions
-def tds_flatten(path_array: List[str]) -> str:
+# Flatten functions - inputs are now Tuples
+def tds_flatten(path_array: Tuple[str, ...]) -> str:
     return TdsFlatNameCodecV1.flat_name(path_array)  # With validation
 
-def tds_flatten_no_validate(path_array: List[str]) -> str:
+def tds_flatten_no_validate(path_array: Tuple[str, ...]) -> str:
     return TdsFlatNameCodecV1.flat_name(path_array, validate=False)  # Skip validation
 
-def sha256_flatten(path_array: List[str]) -> str:
+def sha256_flatten(path_array: Tuple[str, ...]) -> str:
     joined = '/'.join(path_array)
     hash_val = hashlib.sha256(joined.encode()).hexdigest()
     if '.' in path_array[-1]:
@@ -26,25 +25,25 @@ def sha256_flatten(path_array: List[str]) -> str:
         return f"{hash_val}.{ext}"
     return hash_val
 
-def length_prefixed_flatten(path_array: List[str]) -> str:
+def length_prefixed_flatten(path_array: Tuple[str, ...]) -> str:
     parts = []
     for seg in path_array:
         parts.append(f"{len(seg)}:{seg}")
     return '_'.join(parts)
 
-# Samples (same as before)
+# Samples (Updated to Tuples)
 samples = [
-    ["README.md"],
-    ["src", "README.md"],
-    ["src", "module", "mhello.py"],
-    ["src", "a_b", "c_d.txt"],
-    ["src", "a", "b", "c_d.txt"],
-    ["src", "a__b_a_b", "c___d.txt"],
-    ["very", "deep", "path", "with", "many", "levels", "file.txt"],
-    ["file_with_many___underscores____.ext"],
-    ["a" * 100 + ".txt"],
-    ["dir1", "dir2", "dir3", "dir4", "dir5", "file.py"],
-    ["__________a___________________b.txt"],
+    ("README.md",),
+    ("src", "README.md"),
+    ("src", "module", "mhello.py"),
+    ("src", "a_b", "c_d.txt"),
+    ("src", "a", "b", "c_d.txt"),
+    ("src", "a__b_a_b", "c___d.txt"),
+    ("very", "deep", "path", "with", "many", "levels", "file.txt"),
+    ("file_with_many___underscores____.ext",),
+    ("a" * 100 + ".txt",),
+    ("dir1", "dir2", "dir3", "dir4", "dir5", "file.py"),
+    ("__________a___________________b.txt",),
 ]
 
 def run_length_benchmark():
@@ -79,7 +78,7 @@ def run_length_benchmark():
     print(f"\n**Averages**: tds-flatpath: {avg_tds:.1f}, SHA256: {avg_sha:.1f}, Length-Prefixed: {avg_lp:.1f}")
     print()
 
-def generate_random_path(depth: int = None) -> List[str]:
+def generate_random_path(depth: int = None) -> Tuple[str, ...]:
     if depth is None:
         depth = random.randint(1, 5)
     path = []
@@ -89,7 +88,7 @@ def generate_random_path(depth: int = None) -> List[str]:
         if _ == depth - 1 and random.random() > 0.5:
             seg += '.' + random.choice(['txt', 'py', 'md', 'jpg'])
         path.append(seg)
-    return path
+    return tuple(path)
 
 def run_time_benchmark(num_paths: int = 10000):
     print(f"### Time Benchmark ({num_paths:,} Random Paths)")
@@ -134,8 +133,11 @@ def print_system_info():
     print(f"Platform: {platform.system()} {platform.release()} ({platform.version()})")
     print(f"Machine: {platform.machine()}")
     print(f"Processor: {platform.processor()}")
-    print(f"CPU Cores: {os.cpu_count()}")
+    try:
+        print(f"CPU Cores: {os.cpu_count()}")
+    except: pass
     print(f"Python: {platform.python_version()}")
+    
     try:
         cpu_freq = psutil.cpu_freq()
         if cpu_freq:
@@ -144,8 +146,9 @@ def print_system_info():
         print(f"RAM: {mem.total/1e9:.2f} GB")
     except Exception as e:
         print(f"(psutil info unavailable: {e})")
-print()
+    print()
 
-print_system_info()
-run_length_benchmark()
-run_time_benchmark()
+if __name__ == "__main__":
+    print_system_info()
+    run_length_benchmark()
+    run_time_benchmark()
